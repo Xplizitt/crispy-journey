@@ -3,22 +3,59 @@
 {% block title %}Work Order #{{ work_order.id }}{% endblock %}
 
 {% block content %}
-<div class="d-flex justify-content-between flex-wrap flex-md-nowrap align-items-center pt-3 pb-2 mb-2 border-bottom">
-    <h1 class="h2">Work Order #{{ work_order.id }}: {{ work_order.title }}</h1>
-    <div class="btn-toolbar mb-2 mb-md-0">
-        <a href="{{ url_for('work_orders_bp.index') }}" class="btn btn-sm btn-outline-secondary me-2">
+<nav aria-label="breadcrumb">
+    <ol class="breadcrumb">
+        <li class="breadcrumb-item"><a href="{{ url_for('admin_bp.admin') }}">Admin Overview</a></li>
+        <li class="breadcrumb-item"><a href="{{ url_for('work_orders_bp.index') }}">Work Orders</a></li>
+        <li class="breadcrumb-item active" aria-current="page">WO #{{ work_order.id }}</li>
+    </ol>
+</nav>
+
+<div class="d-flex justify-content-between flex-wrap align-items-center pt-2 pb-2 mb-3 border-bottom gap-2">
+    <div>
+        <h1 class="h2 mb-1">Work Order #{{ work_order.id }}: {{ work_order.title }}</h1>
+        <div class="d-flex flex-wrap align-items-center gap-3 small text-muted">
+            <span>
+                <i class="bi bi-person-badge me-1"></i>
+                {% if work_order.customer_id and work_order.customer_name %}
+                    <a href="{{ url_for('customers_bp.view', customer_id=work_order.customer_id) }}">{{ work_order.customer_name }}</a>
+                {% else %}
+                    No customer assigned
+                {% endif %}
+            </span>
+            <span><i class="bi bi-clock me-1"></i> Created {{ work_order.created_at }}</span>
+            <span><i class="bi bi-stopwatch me-1"></i> {{ total_labor|round(2) }} hrs logged</span>
+        </div>
+    </div>
+    <div class="d-flex flex-wrap align-items-center gap-2">
+        <a href="{{ url_for('work_orders_bp.index') }}" class="btn btn-sm btn-outline-secondary">
             <i class="bi bi-arrow-left"></i> Back
         </a>
         <form action="{{ url_for('work_orders_bp.update_status', work_order_id=work_order.id) }}" method="POST" class="d-flex align-items-center">
-            <select name="status" class="form-select form-select-sm me-2" onchange="this.form.submit()">
+            <select name="status" class="form-select form-select-sm" aria-label="Work order status" onchange="this.form.submit()">
                 <option value="Open" {% if work_order.status == 'Open' %}selected{% endif %}>Open</option>
                 <option value="In Progress" {% if work_order.status == 'In Progress' %}selected{% endif %}>In Progress</option>
                 <option value="Completed" {% if work_order.status == 'Completed' %}selected{% endif %}>Completed</option>
                 <option value="Closed" {% if work_order.status == 'Closed' %}selected{% endif %}>Closed</option>
             </select>
         </form>
+        <button type="button" class="btn btn-sm btn-outline-primary" data-bs-toggle="modal" data-bs-target="#editWorkOrderModal">
+            <i class="bi bi-pencil"></i> Edit
+        </button>
+        <form action="{{ url_for('work_orders_bp.delete', work_order_id=work_order.id) }}" method="POST" class="d-inline" onsubmit="return confirm('Permanently delete this work order and all of its tasks and logs?');">
+            <button type="submit" class="btn btn-sm btn-outline-danger"><i class="bi bi-trash"></i> Delete</button>
+        </form>
     </div>
 </div>
+
+{% if work_order.description %}
+<div class="card mb-3">
+    <div class="card-body py-2 px-3">
+        <div class="small text-muted fw-semibold mb-1">Description</div>
+        <p class="mb-0" style="white-space: pre-wrap;">{{ work_order.description }}</p>
+    </div>
+</div>
+{% endif %}
 
 {% set tasks_total = tasks | length %}
 {% set tasks_complete = tasks | selectattr('status', 'equalto', 'Complete') | list | length %}
@@ -27,7 +64,7 @@
 <div class="mb-3">
     <div class="d-flex justify-content-between align-items-center mb-1">
         <small class="text-muted">Task Progress</small>
-        <small class="text-muted">{{ tasks_complete }} / {{ tasks_total }} complete</small>
+        <small class="text-muted">{{ tasks_complete }} / {{ tasks_total }} complete ({{ pct }}%)</small>
     </div>
     <div class="progress" style="height: 8px;" role="progressbar" aria-valuenow="{{ pct }}" aria-valuemin="0" aria-valuemax="100">
         <div class="progress-bar {% if pct == 100 %}bg-success{% elif pct > 0 %}bg-warning{% else %}bg-secondary{% endif %}" style="width: {{ pct }}%"></div>
@@ -35,8 +72,78 @@
 </div>
 {% endif %}
 
+<!-- Shared Parts Datalist (rendered once for all task modals) -->
+<datalist id="woAllPartsList">
+    {% for p in all_parts %}
+        <option value="{{ p.barcode }}">{{ p.part_number or p.barcode }} - {{ p.description }} (Stock: {{ p.stock_quantity or 0 }}{% if p.location %}, Bin: {{ p.location }}{% endif %})</option>
+    {% endfor %}
+</datalist>
+
+<!-- Parts Summary & Inventory Integration Card -->
+{% if wo_parts_summary %}
+<div class="card mb-4">
+    <div class="card-header bg-dark text-white d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <h5 class="mb-0"><i class="bi bi-boxes me-1"></i> Required Parts Summary ({{ wo_parts_summary|length }})</h5>
+        <div class="d-flex flex-wrap gap-2">
+            <form action="{{ url_for('work_orders_bp.generate_pick_list', work_order_id=work_order.id) }}" method="POST" class="d-inline">
+                <button type="submit" class="btn btn-sm btn-info">
+                    <i class="bi bi-list-check"></i> Generate Pick List
+                </button>
+            </form>
+            <button type="button" class="btn btn-sm btn-success" data-bs-toggle="modal" data-bs-target="#consumePartsModal">
+                <i class="bi bi-box-arrow-right"></i> Consume Parts from Stock
+            </button>
+        </div>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-sm table-striped align-middle mb-0">
+            <thead>
+                <tr>
+                    <th>Part</th>
+                    <th>Barcode</th>
+                    <th>Location</th>
+                    <th class="text-end">Required</th>
+                    <th class="text-end">In Stock</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for ps in wo_parts_summary %}
+                {% set avail = ps.stock_quantity if ps.stock_quantity is not none else 0 %}
+                <tr>
+                    <td>
+                        <a href="{{ url_for('admin_bp.part_view', part_id=ps.part_id, origin='admin') }}">
+                            {{ ps.part_number or ps.barcode }}
+                        </a>
+                        &mdash; {{ ps.description }}
+                    </td>
+                    <td><code>{{ ps.barcode }}</code></td>
+                    <td>
+                        {% if ps.location %}
+                            <span class="badge bg-body-secondary text-body border">{{ ps.location }}</span>
+                        {% else %}
+                            <span class="text-muted">—</span>
+                        {% endif %}
+                    </td>
+                    <td class="text-end fw-semibold">{{ ps.total_required }} {{ ps.uom or '' }}</td>
+                    <td class="text-end">
+                        {% if avail < ps.total_required %}
+                            <span class="badge bg-danger">{{ avail }} (Short {{ ps.total_required - avail }})</span>
+                        {% elif ps.reorder_level and ps.reorder_level > 0 and avail <= ps.reorder_level %}
+                            <span class="badge bg-warning text-dark">{{ avail }} (Low)</span>
+                        {% else %}
+                            <span class="badge bg-success">{{ avail }}</span>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endif %}
+
 <div class="row">
-    <!-- Work Order Details & Tasks -->
+    <!-- Work Order Tasks -->
     <div class="col-md-8">
         <div class="card mb-4">
             <div class="card-header bg-dark text-white d-flex justify-content-between align-items-center">
@@ -61,9 +168,9 @@
             <div class="card-body p-0">
                 <ul class="list-group list-group-flush">
                     {% for task in tasks %}
-                    <li class="list-group-item text-dark">
-                        <div class="d-flex justify-content-between align-items-start">
-                            <div class="ms-2 me-auto">
+                    <li class="list-group-item">
+                        <div class="d-flex justify-content-between align-items-start gap-3">
+                            <div class="ms-1 me-auto flex-grow-1">
                                 <div class="fw-bold">{{ task.description }}</div>
                                 <div class="mt-2">
                                     <span class="badge {% if task.status == 'TBD' %}bg-secondary{% elif task.status == 'In Progress' %}bg-warning text-dark{% else %}bg-success{% endif %}">
@@ -74,13 +181,27 @@
                                 <!-- Task Parts -->
                                 {% if task.parts %}
                                 <div class="mt-3">
-                                    <h6>Parts Required:</h6>
-                                    <ul>
+                                    <h6 class="small text-muted text-uppercase fw-semibold mb-2">Parts Required</h6>
+                                    <ul class="list-unstyled mb-0">
                                         {% for part in task.parts %}
-                                        <li class="d-flex justify-content-between align-items-center mb-1">
-                                            <span>{{ part.quantity }}x {{ part.part_number }} - {{ part.description }} ({{ part.barcode }})</span>
+                                        {% set p_stock = part.stock_quantity if part.stock_quantity is not none else 0 %}
+                                        <li class="d-flex flex-wrap justify-content-between align-items-center gap-2 py-1 border-bottom">
+                                            <div class="d-flex flex-wrap align-items-center gap-1">
+                                                <span class="fw-semibold">{{ part.quantity }}x</span>
+                                                <a href="{{ url_for('admin_bp.part_view', part_id=part.part_id, origin='admin') }}">{{ part.part_number or part.barcode }}</a>
+                                                <span>&mdash; {{ part.description }}</span>
+                                                <code class="small">({{ part.barcode }})</code>
+                                                {% if part.location %}
+                                                    <span class="badge bg-body-secondary text-body border">{{ part.location }}</span>
+                                                {% endif %}
+                                                {% if p_stock < part.quantity %}
+                                                    <span class="badge bg-danger">Stock: {{ p_stock }}</span>
+                                                {% else %}
+                                                    <span class="badge bg-success">Stock: {{ p_stock }}</span>
+                                                {% endif %}
+                                            </div>
                                             <form action="{{ url_for('work_orders_bp.delete_task_part', work_order_id=work_order.id, task_part_id=part.id) }}" method="POST" class="d-inline" onsubmit="return confirm('Are you sure you want to remove this part?');">
-                                                <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-1"><i class="bi bi-trash"></i></button>
+                                                <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-1" aria-label="Remove part"><i class="bi bi-trash"></i></button>
                                             </form>
                                         </li>
                                         {% endfor %}
@@ -91,10 +212,10 @@
                                 <!-- Task Attachments -->
                                 {% if task.attachments %}
                                 <div class="mt-3">
-                                    <h6>Photos/Attachments:</h6>
+                                    <h6 class="small text-muted text-uppercase fw-semibold mb-2">Photos/Attachments</h6>
                                     <div class="d-flex flex-wrap gap-2">
                                         {% for att in task.attachments %}
-                                        <a href="{{ url_for('core_bp.uploaded_file', filename=att.filepath) }}" target="_blank">
+                                        <a href="{{ url_for('core_bp.uploaded_file', filename=att.filepath) }}" target="_blank" title="{{ att.filename }}">
                                             <img src="{{ url_for('core_bp.uploaded_file', filename=att.filepath) }}" alt="{{ att.filename }}" style="height: 50px; width: 50px; object-fit: cover;" class="img-thumbnail" onerror="this.onerror=null; this.src='https://via.placeholder.com/50?text=File';">
                                         </a>
                                         {% endfor %}
@@ -103,9 +224,9 @@
                                 {% endif %}
                             </div>
 
-                            <div class="d-flex flex-column gap-2">
+                            <div class="d-flex flex-column gap-2 flex-shrink-0">
                                 <form action="{{ url_for('work_orders_bp.update_task_status', work_order_id=work_order.id, task_id=task.id) }}" method="POST">
-                                    <select name="status" class="form-select form-select-sm" onchange="this.form.submit()">
+                                    <select name="status" class="form-select form-select-sm" aria-label="Task status" onchange="this.form.submit()">
                                         <option value="TBD" {% if task.status == 'TBD' %}selected{% endif %}>TBD</option>
                                         <option value="In Progress" {% if task.status == 'In Progress' %}selected{% endif %}>In Progress</option>
                                         <option value="Complete" {% if task.status == 'Complete' %}selected{% endif %}>Complete</option>
@@ -126,7 +247,7 @@
                         <!-- Add Part to Task Modal -->
                         <div class="modal fade" id="addPartModal{{ task.id }}" tabindex="-1" aria-hidden="true">
                             <div class="modal-dialog">
-                                <div class="modal-content text-dark">
+                                <div class="modal-content">
                                     <form action="{{ url_for('work_orders_bp.add_task_part', work_order_id=work_order.id, task_id=task.id) }}" method="POST">
                                         <div class="modal-header">
                                             <h5 class="modal-title">Add Part to Task</h5>
@@ -134,13 +255,8 @@
                                         </div>
                                         <div class="modal-body">
                                             <div class="mb-3">
-                                                <label class="form-label">Part Barcode</label>
-                                                <input class="form-control" name="barcode" list="datalistOptions{{ task.id }}" placeholder="Type to search..." required autocomplete="off">
-                                                <datalist id="datalistOptions{{ task.id }}">
-                                                    {% for p in all_parts %}
-                                                        <option value="{{ p.barcode }}">{{ p.part_number }} - {{ p.description }}</option>
-                                                    {% endfor %}
-                                                </datalist>
+                                                <label class="form-label">Part Barcode or Part Number</label>
+                                                <input class="form-control" name="barcode" list="woAllPartsList" placeholder="Type to search..." required autocomplete="off">
                                             </div>
                                             <div class="mb-3">
                                                 <label class="form-label">Quantity</label>
@@ -148,6 +264,7 @@
                                             </div>
                                         </div>
                                         <div class="modal-footer">
+                                            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
                                             <button type="submit" class="btn btn-primary">Add Part</button>
                                         </div>
                                     </form>
@@ -158,7 +275,7 @@
                         <!-- Upload Task Attachment Modal -->
                         <div class="modal fade" id="uploadTaskModal{{ task.id }}" tabindex="-1" aria-hidden="true">
                             <div class="modal-dialog">
-                                <div class="modal-content text-dark">
+                                <div class="modal-content">
                                     <form action="{{ url_for('work_orders_bp.upload_attachment', work_order_id=work_order.id) }}" method="POST" enctype="multipart/form-data">
                                         <input type="hidden" name="task_id" value="{{ task.id }}">
                                         <div class="modal-header">
@@ -169,6 +286,7 @@
                                             <input type="file" class="form-control" name="file" required>
                                         </div>
                                         <div class="modal-footer">
+                                            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
                                             <button type="submit" class="btn btn-primary">Upload</button>
                                         </div>
                                     </form>
@@ -177,18 +295,18 @@
                         </div>
                     </li>
                     {% else %}
-                    <li class="list-group-item text-center text-dark">No tasks added yet.</li>
+                    <li class="list-group-item text-center text-muted py-4">No tasks added yet.</li>
                     {% endfor %}
                 </ul>
             </div>
         </div>
     </div>
 
-    <!-- Labor Log -->
+    <!-- Labor Log & Attachments -->
     <div class="col-md-4">
         <div class="card mb-4">
             <div class="card-header bg-dark text-white d-flex justify-content-between align-items-center">
-                <h5 class="mb-0">Labor Log <span class="badge bg-secondary ms-2">Total: {{ total_labor|round(2) }} hrs</span></h5>
+                <h5 class="mb-0">Labor Log <span class="badge bg-secondary ms-1">{{ total_labor|round(2) }} hrs</span></h5>
                 <button type="button" class="btn btn-sm btn-light" data-bs-toggle="collapse" data-bs-target="#addLogCollapse" aria-expanded="false" aria-controls="addLogCollapse">
                     <i class="bi bi-plus"></i> Add Log
                 </button>
@@ -196,15 +314,15 @@
             <div class="collapse" id="addLogCollapse">
                 <div class="card-body border-bottom">
                     <form action="{{ url_for('work_orders_bp.add_log', work_order_id=work_order.id) }}" method="POST" class="row g-2 align-items-end">
-                        <div class="col-md-4">
-                            <label class="form-label mb-1">Labor Time (hrs)</label>
+                        <div class="col-4">
+                            <label class="form-label mb-1">Hours</label>
                             <input type="number" step="0.25" min="0" class="form-control form-control-sm" name="labor_time" value="0.0">
                         </div>
-                        <div class="col-md-5">
+                        <div class="col-8">
                             <label class="form-label mb-1">Description</label>
                             <input type="text" class="form-control form-control-sm" name="description" required>
                         </div>
-                        <div class="col-md-3">
+                        <div class="col-12">
                             <button type="submit" class="btn btn-primary btn-sm w-100">Save Log</button>
                         </div>
                     </form>
@@ -213,7 +331,7 @@
             <div class="card-body p-0">
                 <ul class="list-group list-group-flush">
                     {% for log in logs %}
-                    <li class="list-group-item text-dark">
+                    <li class="list-group-item">
                         <div class="d-flex justify-content-between align-items-start">
                             <div>
                                 <small class="text-muted">{{ log.created_at }}</small>
@@ -223,25 +341,25 @@
                                 {% endif %}
                             </div>
                             <form action="{{ url_for('work_orders_bp.delete_log', work_order_id=work_order.id, log_id=log.id) }}" method="POST" onsubmit="return confirm('Are you sure you want to delete this log?');">
-                                <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-1"><i class="bi bi-trash"></i></button>
+                                <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-1" aria-label="Delete log"><i class="bi bi-trash"></i></button>
                             </form>
                         </div>
 
                         {% if log.attachments %}
                         <div class="d-flex flex-wrap gap-1 mt-2">
                             {% for att in log.attachments %}
-                            <a href="{{ url_for('core_bp.uploaded_file', filename=att.filepath) }}" target="_blank">
-                                <img src="{{ url_for('core_bp.uploaded_file', filename=att.filepath) }}" class="img-thumbnail" style="height:40px; width:40px; object-fit:cover;" onerror="this.onerror=null; this.src='https://via.placeholder.com/40?text=File';">
+                            <a href="{{ url_for('core_bp.uploaded_file', filename=att.filepath) }}" target="_blank" title="{{ att.filename }}">
+                                <img src="{{ url_for('core_bp.uploaded_file', filename=att.filepath) }}" alt="{{ att.filename }}" class="img-thumbnail" style="height:40px; width:40px; object-fit:cover;" onerror="this.onerror=null; this.src='https://via.placeholder.com/40?text=File';">
                             </a>
                             {% endfor %}
                         </div>
                         {% endif %}
-                        <button type="button" class="btn btn-xs btn-link p-0 mt-2" data-bs-toggle="modal" data-bs-target="#uploadLogModal{{ log.id }}">Attach File</button>
+                        <button type="button" class="btn btn-sm btn-link p-0 mt-1" data-bs-toggle="modal" data-bs-target="#uploadLogModal{{ log.id }}">Attach File</button>
 
                         <!-- Upload Log Attachment Modal -->
                         <div class="modal fade" id="uploadLogModal{{ log.id }}" tabindex="-1" aria-hidden="true">
                             <div class="modal-dialog">
-                                <div class="modal-content text-dark">
+                                <div class="modal-content">
                                     <form action="{{ url_for('work_orders_bp.upload_attachment', work_order_id=work_order.id) }}" method="POST" enctype="multipart/form-data">
                                         <input type="hidden" name="log_id" value="{{ log.id }}">
                                         <div class="modal-header">
@@ -252,6 +370,7 @@
                                             <input type="file" class="form-control" name="file" required>
                                         </div>
                                         <div class="modal-footer">
+                                            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
                                             <button type="submit" class="btn btn-primary">Upload</button>
                                         </div>
                                     </form>
@@ -260,7 +379,7 @@
                         </div>
                     </li>
                     {% else %}
-                    <li class="list-group-item text-center text-dark">No logs added yet.</li>
+                    <li class="list-group-item text-center text-muted py-3">No logs added yet.</li>
                     {% endfor %}
                 </ul>
             </div>
@@ -289,9 +408,14 @@
             <div class="card-body">
                 <div class="list-group">
                     {% for att in attachments %}
-                    <a href="{{ url_for('core_bp.uploaded_file', filename=att.filepath) }}" target="_blank" class="list-group-item list-group-item-action text-dark text-truncate">
-                        <i class="bi bi-file-earmark"></i> {{ att.filename }}
-                    </a>
+                    <div class="list-group-item d-flex justify-content-between align-items-center gap-2">
+                        <a href="{{ url_for('core_bp.uploaded_file', filename=att.filepath) }}" target="_blank" class="text-truncate text-decoration-none">
+                            <i class="bi bi-file-earmark"></i> {{ att.filename }}
+                        </a>
+                        <form action="{{ url_for('work_orders_bp.delete_attachment', work_order_id=work_order.id, attachment_id=att.id) }}" method="POST" class="flex-shrink-0" onsubmit="return confirm('Delete attachment {{ att.filename }}?');">
+                            <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-1" aria-label="Delete attachment"><i class="bi bi-trash"></i></button>
+                        </form>
+                    </div>
                     {% else %}
                     <p class="text-muted mb-0">No general attachments.</p>
                     {% endfor %}
@@ -301,6 +425,78 @@
     </div>
 </div>
 
-<!-- Per-task modals remain for Add Part and Upload Photo -->
+<!-- Edit Work Order Modal -->
+<div class="modal fade" id="editWorkOrderModal" tabindex="-1" aria-labelledby="editWorkOrderModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <form action="{{ url_for('work_orders_bp.edit', work_order_id=work_order.id) }}" method="POST">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="editWorkOrderModalLabel">Edit Work Order #{{ work_order.id }}</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="mb-3">
+                        <label for="edit-wo-title" class="form-label">Title</label>
+                        <input type="text" class="form-control" id="edit-wo-title" name="title" value="{{ work_order.title }}" required>
+                    </div>
+                    <div class="mb-3">
+                        <label for="edit-wo-customer" class="form-label">Customer</label>
+                        <select class="form-select" id="edit-wo-customer" name="customer_id">
+                            <option value="">None</option>
+                            {% for c in customers %}
+                            <option value="{{ c.id }}" {% if work_order.customer_id == c.id %}selected{% endif %}>{{ c.name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="mb-3">
+                        <label for="edit-wo-status" class="form-label">Status</label>
+                        <select class="form-select" id="edit-wo-status" name="status">
+                            {% for st in ['Open', 'In Progress', 'Completed', 'Closed'] %}
+                            <option value="{{ st }}" {% if work_order.status == st %}selected{% endif %}>{{ st }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="mb-3">
+                        <label for="edit-wo-desc" class="form-label">Description</label>
+                        <textarea class="form-control" id="edit-wo-desc" name="description" rows="3">{{ work_order.description or '' }}</textarea>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-primary">Save Changes</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
 
+<!-- Consume Parts from Stock Modal -->
+{% if wo_parts_summary %}
+<div class="modal fade" id="consumePartsModal" tabindex="-1" aria-labelledby="consumePartsModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <form action="{{ url_for('work_orders_bp.consume_parts', work_order_id=work_order.id) }}" method="POST">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="consumePartsModalLabel">Consume Parts from Inventory</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <p>This will deduct all {{ wo_parts_summary|length }} required part(s) for <strong>WO #{{ work_order.id }}</strong> from stock, record audit log entries, and add a labor/activity log entry.</p>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" name="allow_short" id="wo_allow_short">
+                        <label class="form-check-label" for="wo_allow_short">
+                            Allow short stock (clamp remaining stock at 0)
+                        </label>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-success"><i class="bi bi-check2-circle"></i> Consume Parts</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+{% endif %}
 {% endblock %}
+

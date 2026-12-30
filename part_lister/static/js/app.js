@@ -80,14 +80,32 @@
         }
     };
 
+    let lastPolledPayload = null;
+
+    function escapeHtml(str) {
+        if (str === null || str === undefined) return '';
+        return String(str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function applyCurrentThumbnailVisibility() {
+        const showThumbnails = localStorage.getItem('showThumbnails') !== 'false';
+        document.querySelectorAll('.thumbnail-col').forEach(col => {
+            col.style.display = showThumbnails ? '' : 'none';
+        });
+    }
+
     function setupThumbnailToggle() {
         const toggleBtn = document.getElementById('toggle-thumbnails-btn');
         const printToggleBtn = document.getElementById('toggle-thumbnails-btn-print');
-        const thumbnailCols = document.querySelectorAll('.thumbnail-col');
         let showThumbnails = localStorage.getItem('showThumbnails') !== 'false';
 
         function applyThumbnailVisibility() {
-            thumbnailCols.forEach(col => {
+            document.querySelectorAll('.thumbnail-col').forEach(col => {
                 col.style.display = showThumbnails ? '' : 'none';
             });
         }
@@ -128,17 +146,18 @@
     }
 
     function setupThemeSwitcher() {
-        const themeSwitcher = document.getElementById('theme-switcher');
         const dropdownItems = document.querySelectorAll('[data-theme]');
         const body = document.body;
+        const icon = document.getElementById('theme-switcher-icon');
 
         const setTheme = (theme) => {
-            if (theme === 'dark') {
-                body.classList.add('dark-theme');
-            } else {
-                body.classList.remove('dark-theme');
+            const normalized = theme === 'dark' ? 'dark' : 'light';
+            document.documentElement.setAttribute('data-bs-theme', normalized);
+            body.classList.toggle('dark-theme', normalized === 'dark');
+            if (icon) {
+                icon.className = normalized === 'dark' ? 'bi bi-moon-stars-fill' : 'bi bi-sun-fill';
             }
-            localStorage.setItem('theme', theme);
+            localStorage.setItem('theme', normalized);
         };
 
         dropdownItems.forEach(item => {
@@ -175,6 +194,120 @@
         toast.show();
     }
 
+    function setupBarcodeAutocomplete() {
+        const input = document.getElementById('barcode');
+        const resultsEl = document.getElementById('barcode-autocomplete-results');
+        const qtyInput = document.getElementById('quantity');
+        if (!input || !resultsEl) return;
+
+        let debounceTimer = null;
+        let currentItems = [];
+        let activeIdx = -1;
+
+        function hideDropdown() {
+            resultsEl.style.display = 'none';
+            resultsEl.innerHTML = '';
+            currentItems = [];
+            activeIdx = -1;
+        }
+
+        function selectItem(part) {
+            input.value = part.barcode;
+            hideDropdown();
+            if (qtyInput) {
+                qtyInput.focus();
+                qtyInput.select();
+            }
+        }
+
+        function updateActiveHighlight() {
+            const buttons = resultsEl.querySelectorAll('.autocomplete-item');
+            buttons.forEach((btn, idx) => {
+                btn.classList.toggle('active', idx === activeIdx);
+            });
+        }
+
+        function renderResults(parts) {
+            currentItems = parts;
+            activeIdx = -1;
+            if (!parts.length) {
+                hideDropdown();
+                return;
+            }
+            resultsEl.innerHTML = parts.map((p, idx) => {
+                const stock = p.stock_quantity !== null && p.stock_quantity !== undefined ? p.stock_quantity : 0;
+                const stockClass = stock <= 0 ? 'bg-danger' : (p.reorder_level > 0 && stock <= p.reorder_level ? 'bg-warning text-dark' : 'bg-success');
+                const thumbHtml = p.thumbnail
+                    ? `<img src="/thumbnails/${encodeURIComponent(p.thumbnail)}" alt="" width="34" height="34" class="rounded object-fit-cover flex-shrink-0">`
+                    : `<span class="d-inline-flex align-items-center justify-content-center rounded bg-body-secondary text-muted flex-shrink-0" style="width:34px;height:34px;"><i class="bi bi-box"></i></span>`;
+                const locBadge = p.location ? `<span class="badge bg-body-secondary text-body border ms-1">${escapeHtml(p.location)}</span>` : '';
+                return `
+                    <button type="button" class="list-group-item list-group-item-action d-flex align-items-center gap-2 py-2 autocomplete-item" data-idx="${idx}">
+                        ${thumbHtml}
+                        <div class="flex-grow-1 text-start text-truncate">
+                            <div class="fw-semibold text-truncate">${escapeHtml(p.description)}</div>
+                            <div class="small text-muted text-truncate">
+                                <code>${escapeHtml(p.barcode)}</code>${p.part_number ? ' &bull; ' + escapeHtml(p.part_number) : ''}${locBadge}
+                            </div>
+                        </div>
+                        <span class="badge ${stockClass} flex-shrink-0">${stock} in stock</span>
+                    </button>
+                `;
+            }).join('');
+            resultsEl.style.display = 'block';
+        }
+
+        input.addEventListener('input', () => {
+            const q = input.value.trim();
+            clearTimeout(debounceTimer);
+            if (q.length < 1) {
+                hideDropdown();
+                return;
+            }
+            debounceTimer = setTimeout(() => {
+                fetch(`/api/parts/search?q=${encodeURIComponent(q)}`)
+                    .then(r => r.json())
+                    .then(renderResults)
+                    .catch(() => hideDropdown());
+            }, 150);
+        });
+
+        input.addEventListener('keydown', (e) => {
+            if (resultsEl.style.display === 'none' || !currentItems.length) return;
+            if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                activeIdx = (activeIdx + 1) % currentItems.length;
+                updateActiveHighlight();
+            } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                activeIdx = (activeIdx - 1 + currentItems.length) % currentItems.length;
+                updateActiveHighlight();
+            } else if (e.key === 'Enter' && activeIdx >= 0) {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                selectItem(currentItems[activeIdx]);
+            } else if (e.key === 'Escape') {
+                hideDropdown();
+            }
+        });
+
+        resultsEl.addEventListener('mousedown', (e) => {
+            const btn = e.target.closest('.autocomplete-item');
+            if (!btn) return;
+            e.preventDefault();
+            const idx = parseInt(btn.dataset.idx, 10);
+            if (currentItems[idx]) {
+                selectItem(currentItems[idx]);
+            }
+        });
+
+        document.addEventListener('click', (e) => {
+            if (!resultsEl.contains(e.target) && e.target !== input) {
+                hideDropdown();
+            }
+        });
+    }
+
     function setupAjaxAddToList() {
         const form = document.getElementById('add-item-form');
         if (!form) return;
@@ -209,12 +342,15 @@
                     errorDiv.textContent = data.error;
                     alertContainer.appendChild(errorDiv);
                 } else {
+                    lastPolledPayload = null;
                     pollList(); // Refresh the list
                     form.reset();
+                    const dropdown = document.getElementById('barcode-autocomplete-results');
+                    if (dropdown) dropdown.style.display = 'none';
                     const barcodeInput = document.getElementById('barcode');
                     if (barcodeInput) { barcodeInput.focus(); barcodeInput.select(); }
                     if (data.success) {
-                        showAddToast('Quantity updated for ' + barcode);
+                        showAddToast('Quantity updated for ' + (data.description || barcode));
                     } else {
                         showAddToast('Added: ' + (data.description || barcode));
                     }
@@ -228,113 +364,140 @@
         });
     }
 
-    function setupAjaxAddPart() {
-        const form = document.querySelector('#adminAccordion form[action="/add_part"]');
-        if (!form) return;
+    function setupInlineListItemControls() {
+        const table = document.getElementById('pick-list-table');
+        if (!table) return;
 
-        form.addEventListener('submit', function(event) {
-            event.preventDefault();
-
-            const formData = new FormData(form);
-
-            fetch('/add_part', {
+        function updateQuantity(itemId, payload) {
+            fetch(`/api/list_items/${itemId}/quantity`, {
                 method: 'POST',
-                body: formData, // No 'Content-Type' header needed, browser sets it for FormData
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify(payload),
             })
-            .then(response => response.json())
+            .then(r => r.json())
             .then(data => {
-                const adminAlertContainer = document.getElementById('admin-alert-container');
-                adminAlertContainer.innerHTML = ''; // Clear previous alerts
-
                 if (data.error) {
-                    const errorDiv = document.createElement('div');
-                    errorDiv.className = 'alert alert-danger';
-                    errorDiv.textContent = data.error;
-                    adminAlertContainer.appendChild(errorDiv);
-                } else {
-                    const successDiv = document.createElement('div');
-                    successDiv.className = 'alert alert-success';
-                    successDiv.textContent = `Successfully added part: ${data.description}`;
-                    adminAlertContainer.appendChild(successDiv);
-
-                    const tableBody = document.querySelector('.table tbody');
-                    const newRow = document.createElement('tr');
-
-                    let attachmentLinks = '';
-                    if (data.attachments) {
-                        attachmentLinks = data.attachments.split(',').map(name =>
-                            `<a href="/uploads/${name}" target="_blank">${name}</a>`
-                        ).join('<br>');
-                    }
-
-                    newRow.innerHTML = `
-                        <td><input type="checkbox" name="part_ids" value="${data.id}" class="part-checkbox"></td>
-                        <td class="thumbnail-col">${data.thumbnail ? `<img src="/thumbnails/${data.thumbnail}" alt="Thumbnail" width="100">` : ''}</td>
-                        <td>${data.barcode}</td>
-                        <td>${data.description}</td>
-                        <td>${data.part_number || ''}</td>
-                        <td>${data.uom || ''}</td>
-                        <td>${data.supplier_name || ''}</td>
-                        <td>${data.notes || ''}</td>
-                        <td>${attachmentLinks}</td>
-                        <td>
-                            <a href="/edit_part/${data.id}" class="btn btn-sm btn-outline-primary" aria-label="Edit" title="Edit"><i class="bi bi-pencil"></i></a>
-                            <a href="/delete_part/${data.id}" class="btn btn-sm btn-outline-danger" onclick="return confirm('Are you sure you want to delete this part?');" aria-label="Delete" title="Delete"><i class="bi bi-trash"></i></a>
-                        </td>
-                    `;
-                    tableBody.prepend(newRow);
-
-                    form.reset();
+                    showAddToast(data.error);
+                    return;
+                }
+                lastPolledPayload = null;
+                pollList();
+                if (data.deleted) {
+                    showAddToast('Item removed from list.');
                 }
             })
-            .catch(error => {
-                console.error('Error:', error);
-                const adminAlertContainer = document.getElementById('admin-alert-container');
-                adminAlertContainer.innerHTML = '<div class="alert alert-danger">An unexpected error occurred.</div>';
-            });
+            .catch(err => console.error('Quantity update error:', err));
+        }
+
+        table.addEventListener('click', (e) => {
+            const decBtn = e.target.closest('.qty-dec-btn');
+            if (decBtn) {
+                updateQuantity(decBtn.dataset.itemId, {delta: -1});
+                return;
+            }
+            const incBtn = e.target.closest('.qty-inc-btn');
+            if (incBtn) {
+                updateQuantity(incBtn.dataset.itemId, {delta: 1});
+                return;
+            }
+            const delBtn = e.target.closest('.delete-list-item-btn');
+            if (delBtn) {
+                const itemId = delBtn.dataset.itemId;
+                fetch(`/api/list_items/${itemId}/delete`, {method: 'POST'})
+                    .then(r => r.json())
+                    .then(() => {
+                        lastPolledPayload = null;
+                        pollList();
+                        showAddToast('Item removed from list.');
+                    })
+                    .catch(err => console.error('Delete error:', err));
+            }
+        });
+
+        table.addEventListener('change', (e) => {
+            const qtyInput = e.target.closest('.inline-qty-input');
+            if (!qtyInput) return;
+            const parsed = parseInt(qtyInput.value, 10);
+            if (isNaN(parsed)) return;
+            updateQuantity(qtyInput.dataset.itemId, {quantity: parsed});
         });
     }
 
     function renderListTable(items) {
-        const tableBody = document.querySelector('.table tbody');
+        const tableBody = document.querySelector('#pick-list-table tbody');
         if (!tableBody) return;
 
-        // Clear existing rows
         tableBody.innerHTML = '';
 
         if (items.length === 0) {
-            tableBody.innerHTML = '<tr><td colspan="8">No items in list.</td></tr>';
+            tableBody.innerHTML = '<tr><td colspan="10" class="text-center text-muted py-4">No items in list.</td></tr>';
+            applyCurrentThumbnailVisibility();
             return;
         }
 
         items.forEach(item => {
+            const stock = item.stock_quantity !== null && item.stock_quantity !== undefined ? item.stock_quantity : 0;
+            let stockBadge;
+            if (stock < item.quantity) {
+                stockBadge = `<span class="badge bg-danger" title="Insufficient stock for requested quantity">${stock} (Short)</span>`;
+            } else if (item.reorder_level && item.reorder_level > 0 && stock <= item.reorder_level) {
+                stockBadge = `<span class="badge bg-warning text-dark" title="At or below reorder level">${stock}</span>`;
+            } else {
+                stockBadge = `<span class="badge bg-success">${stock}</span>`;
+            }
+
+            const locationHtml = item.location
+                ? `<span class="badge bg-body-secondary text-body border">${escapeHtml(item.location)}</span>`
+                : '<span class="text-muted">&mdash;</span>';
+
             const newRow = document.createElement('tr');
+            newRow.dataset.itemId = item.id;
             newRow.innerHTML = `
-                <td class="thumbnail-col">${item.thumbnail ? `<img src="/thumbnails/${item.thumbnail}" alt="Thumbnail" width="100">` : ''}</td>
-                <td>${item.barcode}</td>
-                <td>${item.description}</td>
-                <td><a href="/part/${item.part_id}">${item.part_number}</a></td>
-                <td>${item.uom || ''}</td>
-                <td>${item.supplier_name || ''}</td>
-                <td>${item.quantity}</td>
+                <td class="thumbnail-col">${item.thumbnail ? `<img src="/thumbnails/${encodeURIComponent(item.thumbnail)}" alt="Thumbnail" width="80" class="rounded">` : ''}</td>
+                <td><code>${escapeHtml(item.barcode)}</code></td>
+                <td>${escapeHtml(item.description)}</td>
+                <td><a href="/part/${item.part_id}?origin=index">${escapeHtml(item.part_number || 'View')}</a></td>
+                <td>${locationHtml}</td>
+                <td>${escapeHtml(item.uom || '')}</td>
+                <td>${escapeHtml(item.supplier_name || '')}</td>
+                <td>${stockBadge}</td>
                 <td>
+                    <div class="input-group input-group-sm" style="width: 118px;">
+                        <button type="button" class="btn btn-outline-secondary qty-dec-btn" data-item-id="${item.id}" aria-label="Decrease quantity">-</button>
+                        <input type="number" min="1" class="form-control text-center inline-qty-input" data-item-id="${item.id}" value="${item.quantity}" aria-label="Quantity for ${escapeHtml(item.barcode)}">
+                        <button type="button" class="btn btn-outline-secondary qty-inc-btn" data-item-id="${item.id}" aria-label="Increase quantity">+</button>
+                    </div>
+                </td>
+                <td class="text-nowrap">
                     <a href="/edit_list_item/${item.id}" class="btn btn-sm btn-outline-primary" aria-label="Edit" title="Edit"><i class="bi bi-pencil"></i></a>
-                    <a href="/delete_list_item/${item.id}" class="btn btn-sm btn-outline-danger" aria-label="Delete" title="Delete"><i class="bi bi-trash"></i></a>
+                    <button type="button" class="btn btn-sm btn-outline-danger delete-list-item-btn" data-item-id="${item.id}" aria-label="Delete" title="Delete"><i class="bi bi-trash"></i></button>
                 </td>
             `;
             tableBody.appendChild(newRow);
         });
+
+        applyCurrentThumbnailVisibility();
     }
 
     function pollList() {
-        const tableBody = document.querySelector('.table tbody');
+        const tableBody = document.querySelector('#pick-list-table tbody');
         if (!tableBody || !tableBody.dataset.activeListId) return;
+
+        // Avoid interrupting the user while actively typing in an inline quantity field
+        if (document.activeElement && document.activeElement.classList.contains('inline-qty-input')) {
+            return;
+        }
+
         const activeListId = tableBody.dataset.activeListId;
 
         fetch(`/api/lists/${activeListId}/items`)
             .then(response => response.json())
             .then(data => {
-                renderListTable(data);
+                const serialized = JSON.stringify(data);
+                if (serialized !== lastPolledPayload) {
+                    lastPolledPayload = serialized;
+                    renderListTable(data);
+                }
                 const badge = document.getElementById('list-item-count-badge');
                 if (badge) {
                     badge.textContent = data.length + (data.length === 1 ? ' item' : ' items');
@@ -345,7 +508,7 @@
     }
 
     function setupListPolling() {
-        const tableBody = document.querySelector('.table tbody');
+        const tableBody = document.querySelector('#pick-list-table tbody');
         if (!tableBody || !tableBody.dataset.activeListId) return;
 
         pollList(); // Poll immediately on page load
@@ -435,8 +598,9 @@
         setupThumbnailToggle();
         setupThemeSwitcher();
         setupBulkEdit();
+        setupBarcodeAutocomplete();
         setupAjaxAddToList();
-        setupAjaxAddPart();
+        setupInlineListItemControls();
         setupListPolling();
         setupImageModal();
         setupInlineStockEdit();
@@ -452,3 +616,4 @@
         }
     });
 })();
+

@@ -36,6 +36,16 @@
                 <option value="Raw Material" {% if part['part_type'] == 'Raw Material' %}selected{% endif %}>Raw Material</option>
                 <option value="Manufactured" {% if part['part_type'] == 'Manufactured' %}selected{% endif %}>Manufactured</option>
                 <option value="Assembly" {% if part['part_type'] == 'Assembly' %}selected{% endif %}>Assembly</option>
+                <option value="Customer Supplied" {% if part['part_type'] == 'Customer Supplied' %}selected{% endif %}>Customer Supplied</option>
+            </select>
+        </div>
+        <div class="mb-3" id="customer_selection_div" style="display: {% if part['part_type'] == 'Customer Supplied' or part['customer_id'] %}block{% else %}none{% endif %};">
+            <label for="customer_id" class="form-label">Customer:</label>
+            <select class="form-select" name="customer_id" id="customer_id">
+                <option value="">None</option>
+                {% for customer in customers %}
+                    <option value="{{ customer.id }}" {% if part['customer_id'] == customer.id %}selected{% endif %}>{{ customer.name }}</option>
+                {% endfor %}
             </select>
         </div>
         <div class="mb-3">
@@ -56,7 +66,7 @@
         </div>
                 <div class="mb-3">
                     <label for="notes" class="form-label">Notes:</label>
-                    <textarea class="form-control" name="notes" id="notes">{{ part['notes'] }}</textarea>
+                    <textarea class="form-control" name="notes" id="notes">{{ part['notes'] or '' }}</textarea>
                 </div>
                 <div class="mb-3">
                     <label for="attachments" class="form-label">Add Attachments:</label>
@@ -67,8 +77,6 @@
             </form>
         </div>
         <div class="col-md-4">
-
-
             <h2>Attachments</h2>
             <div class="d-grid gap-2 mb-2">
                 <a href="{{ url_for('select_thumbnail', part_ids=part.id) }}" class="btn btn-sm btn-info">Choose from Gallery</a>
@@ -94,13 +102,15 @@
                         </div>
                     </div>
                 {% else %}
-                     <a href="{{ url_for('uploaded_file', filename=attachment.filename) }}" target="_blank" class="list-group-item list-group-item-action d-flex justify-content-between align-items-center">
-                        {{ attachment.filename }}
-                        <a href="{{ url_for('delete_attachment', attachment_id=attachment.id) }}" class="btn btn-sm btn-outline-danger" onclick="return confirm('Are you sure you want to delete this attachment?');"><i class="bi bi-trash"></i></a>
-                    </a>
+                    <div class="list-group-item d-flex justify-content-between align-items-center gap-2">
+                        <a href="{{ url_for('uploaded_file', filename=attachment.filename) }}" target="_blank" class="text-truncate text-decoration-none">
+                            <i class="bi bi-file-earmark"></i> {{ attachment.filename }}
+                        </a>
+                        <a href="{{ url_for('delete_attachment', attachment_id=attachment.id) }}" class="btn btn-sm btn-outline-danger flex-shrink-0" onclick="return confirm('Are you sure you want to delete this attachment?');" aria-label="Delete attachment"><i class="bi bi-trash"></i></a>
+                    </div>
                 {% endif %}
             {% else %}
-                <div class="list-group-item">No attachments.</div>
+                <div class="list-group-item text-muted">No attachments.</div>
             {% endfor %}
             </div>
         </div>
@@ -160,3 +170,24 @@
         </div>
     </div>
 {% endblock %}
+
+{% block scripts %}
+<script>
+    document.addEventListener('DOMContentLoaded', function() {
+        const typeSelect = document.getElementById('part_type');
+        const custDiv = document.getElementById('customer_selection_div');
+        const custSelect = document.getElementById('customer_id');
+        if (!typeSelect || !custDiv) return;
+
+        function toggleCustomerField() {
+            if (typeSelect.value === 'Customer Supplied' || (custSelect && custSelect.value)) {
+                custDiv.style.display = 'block';
+            } else {
+                custDiv.style.display = 'none';
+            }
+        }
+        typeSelect.addEventListener('change', toggleCustomerField);
+    });
+</script>
+{% endblock %}
+

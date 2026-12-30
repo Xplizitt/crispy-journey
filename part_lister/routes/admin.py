@@ -1,6 +1,6 @@
 # Mile Marker: 2025-09-16 - Extracted admin routes to admin_bp blueprint.
 
-from flask import Blueprint, render_template, request, session, g, flash, redirect, url_for, send_from_directory, Response
+from flask import Blueprint, render_template, request, session, g, flash, redirect, url_for, send_from_directory, Response, jsonify
 from flask import current_app as app
 from werkzeug.utils import secure_filename
 import sqlite3
@@ -19,17 +19,49 @@ def get_db():
     return g.sqlite_db
 
 ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'gif', 'pdf', 'zip', 'rar', '7z', 'cad', 'dxf'}
-ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'gif', 'pdf', 'zip', 'rar', '7z', 'cad', 'dxf'}
-ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'gif', 'pdf', 'zip', 'rar', '7z', 'cad', 'dxf'}
-ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'gif', 'pdf', 'zip', 'rar', '7z', 'cad', 'dxf'}
-ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'gif', 'pdf', 'zip', 'rar', '7z', 'cad', 'dxf'}
-ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'gif', 'pdf', 'zip', 'rar', '7z', 'cad', 'dxf'}
 
 def allowed_file(filename):
     return '.' in filename and \
            filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
 
 admin_bp = Blueprint('admin_bp', __name__)
+
+
+def _get_uploaded_files():
+    """Collect uploaded files from either 'attachments' or 'files' form field."""
+    files = []
+    if 'attachments' in request.files:
+        files.extend(request.files.getlist('attachments'))
+    if 'files' in request.files:
+        files.extend(request.files.getlist('files'))
+    return [f for f in files if f and f.filename]
+
+
+def _save_part_attachments(db, part_id, files):
+    """Save uploaded attachments for a part, generating gallery thumbnails for images."""
+    if not files:
+        return
+    os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
+    os.makedirs(app.config['THUMBNAIL_FOLDER'], exist_ok=True)
+    from part_lister.app import create_thumbnail
+    for file in files:
+        if file and allowed_file(file.filename):
+            filename = secure_filename(file.filename)
+            if not filename:
+                continue
+            filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+            file.save(filepath)
+
+            if filename.lower().endswith(('.png', '.jpg', '.jpeg', '.gif')):
+                thumb_filename = f"thumb_gallery_{filename}"
+                thumb_path = os.path.join(app.config['THUMBNAIL_FOLDER'], thumb_filename)
+                create_thumbnail(filepath, thumb_path)
+
+            db.execute('INSERT INTO attachments (part_id, filename, filepath) VALUES (?, ?, ?)',
+                       [part_id, filename, filename])
+            db.execute('INSERT INTO audit_log (part_id, action, details) VALUES (?, ?, ?)',
+                       (part_id, 'Attachment Added', f"Added file: {filename}"))
+
 
 @admin_bp.route('/login', methods=['GET', 'POST'])
 def login():
@@ -50,6 +82,16 @@ def logout():
     flash('You were logged out')
     return redirect(url_for('core_bp.index'))
 
+ADMIN_SORT_MAP = {
+    'id_desc': 'p.id DESC',
+    'barcode_asc': 'p.barcode ASC',
+    'description_asc': 'p.description ASC',
+    'part_number_asc': 'p.part_number ASC',
+    'stock_asc': 'p.stock_quantity ASC',
+    'stock_desc': 'p.stock_quantity DESC',
+    'location_asc': 'p.location ASC',
+}
+
 @admin_bp.route('/admin')
 def admin():
     if not session.get('logged_in'):
@@ -57,42 +99,104 @@ def admin():
 
     search_query = request.args.get('search', '').strip()
     category_filter = request.args.get('category', '').strip()
+    part_type_filter = request.args.get('part_type', '').strip()
+    location_filter = request.args.get('location', '').strip()
     low_stock_filter = request.args.get('low_stock', '').strip()
+    sort_by = request.args.get('sort', 'id_desc').strip()
+    if sort_by not in ADMIN_SORT_MAP:
+        sort_by = 'id_desc'
+
+    page = max(1, request.args.get('page', 1, type=int))
+    per_page = 50
+    offset = (page - 1) * per_page
 
     db = get_db()
 
-    # Base query for parts
-    query = 'SELECT * FROM parts WHERE 1=1'
+    # Build filtered WHERE clause
+    where_clauses = ['1=1']
     params = []
 
     if search_query:
-        query += ' AND (barcode LIKE ? OR description LIKE ? OR part_number LIKE ?)'
+        where_clauses.append('(p.barcode LIKE ? OR p.description LIKE ? OR p.part_number LIKE ? OR p.location LIKE ?)')
         wildcard_search = f'%{search_query}%'
-        params.extend([wildcard_search, wildcard_search, wildcard_search])
+        params.extend([wildcard_search, wildcard_search, wildcard_search, wildcard_search])
 
     if category_filter:
-         query += ' AND category = ?'
-         params.append(category_filter)
+        where_clauses.append('p.category = ?')
+        params.append(category_filter)
+
+    if part_type_filter:
+        where_clauses.append('p.part_type = ?')
+        params.append(part_type_filter)
+
+    if location_filter:
+        where_clauses.append('p.location = ?')
+        params.append(location_filter)
 
     if low_stock_filter:
-        query += ' AND reorder_level > 0 AND stock_quantity <= reorder_level'
+        where_clauses.append('p.reorder_level > 0 AND p.stock_quantity <= p.reorder_level')
 
-    query += ' ORDER BY id DESC'
+    where_sql = ' AND '.join(where_clauses)
 
-    cur = db.execute(query, params)
+    cur = db.execute(f'SELECT COUNT(*) as cnt FROM parts p WHERE {where_sql}', params)
+    filtered_count = cur.fetchone()['cnt']
+    total_pages = max(1, (filtered_count + per_page - 1) // per_page)
+    if page > total_pages:
+        page = total_pages
+        offset = (page - 1) * per_page
+
+    order_sql = ADMIN_SORT_MAP[sort_by]
+    cur = db.execute(f'''
+        SELECT p.*, c.name as customer_name,
+               (SELECT COUNT(*) FROM attachments a WHERE a.part_id = p.id) as attachment_count
+        FROM parts p
+        LEFT JOIN customers c ON p.customer_id = c.id
+        WHERE {where_sql}
+        ORDER BY {order_sql}
+        LIMIT ? OFFSET ?
+    ''', params + [per_page, offset])
     parts = cur.fetchall()
 
-    # Get distinct categories for the filter dropdown
+    # Filter dropdown values
     cur = db.execute('SELECT DISTINCT category FROM parts WHERE category IS NOT NULL AND category != "" ORDER BY category')
     categories = [row['category'] for row in cur.fetchall()]
+
+    cur = db.execute('SELECT DISTINCT location FROM parts WHERE location IS NOT NULL AND location != "" ORDER BY location')
+    locations = [row['location'] for row in cur.fetchall()]
+
+    cur = db.execute('SELECT DISTINCT part_type FROM parts WHERE part_type IS NOT NULL AND part_type != "" ORDER BY part_type')
+    part_types = [row['part_type'] for row in cur.fetchall()]
 
     cur = db.execute('SELECT id, name FROM customers ORDER BY name ASC')
     customers = cur.fetchall()
 
-    cur = db.execute('SELECT COUNT(*) as cnt FROM parts WHERE reorder_level > 0 AND stock_quantity <= reorder_level')
-    low_stock_count = cur.fetchone()['cnt']
+    # Dashboard KPI counts
+    total_parts_count = db.execute('SELECT COUNT(*) as cnt FROM parts').fetchone()['cnt']
+    low_stock_count = db.execute('SELECT COUNT(*) as cnt FROM parts WHERE reorder_level > 0 AND stock_quantity <= reorder_level').fetchone()['cnt']
+    open_wo_count = db.execute("SELECT COUNT(*) as cnt FROM work_orders WHERE status IN ('Open', 'In Progress')").fetchone()['cnt']
+    customers_count = len(customers)
 
-    return render_template('admin.html', parts=parts, search_query=search_query, categories=categories, current_category=category_filter, customers=customers, low_stock_count=low_stock_count)
+    return render_template(
+        'admin.html',
+        parts=parts,
+        search_query=search_query,
+        categories=categories,
+        current_category=category_filter,
+        locations=locations,
+        current_location=location_filter,
+        part_types=part_types,
+        current_part_type=part_type_filter,
+        low_stock_filter=low_stock_filter,
+        sort_by=sort_by,
+        page=page,
+        total_pages=total_pages,
+        filtered_count=filtered_count,
+        customers=customers,
+        total_parts_count=total_parts_count,
+        low_stock_count=low_stock_count,
+        open_wo_count=open_wo_count,
+        customers_count=customers_count,
+    )
 
 
 @admin_bp.route('/add_part_form')
@@ -107,25 +211,25 @@ def add_part_form():
     return render_template('add_part.html', customers=customers)
 
 @admin_bp.route('/add_part', methods=['POST'])
-
 def add_part():
     if not session.get('logged_in'):
         return redirect(url_for('admin_bp.login'))
 
     barcode = request.form['barcode']
     description = request.form['description']
-    part_number = request.form['part_number']
-    uom = request.form['uom']
-    supplier_name = request.form['supplier_name']
+    part_number = request.form.get('part_number', '')
+    uom = request.form.get('uom', '')
+    supplier_name = request.form.get('supplier_name', '')
     category = request.form.get('category', '')
     location = request.form.get('location', '')
     part_type = request.form.get('part_type', 'Purchased')
     customer_id = request.form.get('customer_id')
-    if not customer_id: customer_id = None
+    if not customer_id:
+        customer_id = None
 
     try:
-        stock_quantity = int(request.form.get('stock_quantity', 0))
-        reorder_level = int(request.form.get('reorder_level', 0))
+        stock_quantity = int(request.form.get('stock_quantity', 0) or 0)
+        reorder_level = int(request.form.get('reorder_level', 0) or 0)
     except ValueError:
         flash('Stock and Reorder quantities must be numbers.', 'error')
         return redirect(url_for('admin_bp.admin'))
@@ -145,32 +249,13 @@ def add_part():
         db.execute('INSERT INTO audit_log (part_id, action, details) VALUES (?, ?, ?)',
                    (part_id, 'Created', f"Part created with barcode: {barcode}"))
 
-        # Handle file uploads
-        if 'files' in request.files:
-            files = request.files.getlist('files')
-            for file in files:
-                if file.filename == '':
-                    continue
-                if file and allowed_file(file.filename):
-                    filename = secure_filename(file.filename)
-                    filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
-                    file.save(filepath)
-
-                    if filename.lower().endswith(('.png', '.jpg', '.jpeg', '.gif')):
-                        thumb_filename = f"thumb_gallery_{filename}"
-                        thumb_path = os.path.join(app.config['THUMBNAIL_FOLDER'], thumb_filename)
-                        from part_lister.app import create_thumbnail
-                        create_thumbnail(filepath, thumb_path)
-
-                    db.execute('INSERT INTO attachments (part_id, filename, filepath) VALUES (?, ?, ?)',
-                               [part_id, filename, filename])
-                    db.execute('INSERT INTO audit_log (part_id, action, details) VALUES (?, ?, ?)',
-                               (part_id, 'Attachment Added', f"Added file: {filename}"))
+        # Handle file uploads (supports both 'attachments' and 'files' field names)
+        _save_part_attachments(db, part_id, _get_uploaded_files())
 
         db.commit()
-        flash('New part was successfully added')
+        flash('New part was successfully added', 'success')
     except sqlite3.IntegrityError:
-        flash('Error: Barcode already exists')
+        flash('Error: Barcode already exists', 'error')
 
     return redirect(url_for('admin_bp.admin'))
 
@@ -184,19 +269,20 @@ def edit_part(part_id):
     if request.method == 'POST':
         barcode = request.form['barcode']
         description = request.form['description']
-        part_number = request.form['part_number']
-        uom = request.form['uom']
-        supplier_name = request.form['supplier_name']
+        part_number = request.form.get('part_number', '')
+        uom = request.form.get('uom', '')
+        supplier_name = request.form.get('supplier_name', '')
         category = request.form.get('category', '')
         location = request.form.get('location', '')
         part_type = request.form.get('part_type', 'Purchased')
         notes = request.form.get('notes', '')
         customer_id = request.form.get('customer_id')
-        if not customer_id: customer_id = None
+        if not customer_id:
+            customer_id = None
 
         try:
-            stock_quantity = int(request.form.get('stock_quantity', 0))
-            reorder_level = int(request.form.get('reorder_level', 0))
+            stock_quantity = int(request.form.get('stock_quantity', 0) or 0)
+            reorder_level = int(request.form.get('reorder_level', 0) or 0)
         except ValueError:
             flash('Stock and Reorder quantities must be numbers.', 'error')
             return redirect(url_for('admin_bp.edit_part', part_id=part_id))
@@ -205,6 +291,9 @@ def edit_part(part_id):
             # Get old values for logging
             cur = db.execute('SELECT * FROM parts WHERE id = ?', (part_id,))
             old_part = cur.fetchone()
+            if old_part is None:
+                flash('Part not found', 'error')
+                return redirect(url_for('admin_bp.admin'))
 
             changes = []
             if old_part['stock_quantity'] != stock_quantity:
@@ -225,31 +314,13 @@ def edit_part(part_id):
                           (part_id, 'Updated', "; ".join(changes)))
 
             # Handle new file uploads during edit
-            if 'files' in request.files:
-                files = request.files.getlist('files')
-                for file in files:
-                    if file.filename == '':
-                        continue
-                    if file and allowed_file(file.filename):
-                        filename = secure_filename(file.filename)
-                        filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
-                        file.save(filepath)
-
-                        if filename.lower().endswith(('.png', '.jpg', '.jpeg', '.gif')):
-                            thumb_filename = f"thumb_gallery_{filename}"
-                            thumb_path = os.path.join(app.config['THUMBNAIL_FOLDER'], thumb_filename)
-                            create_thumbnail(filepath, thumb_path)
-
-                        db.execute('INSERT INTO attachments (part_id, filename, filepath) VALUES (?, ?, ?)',
-                                   [part_id, filename, filename])
-                        db.execute('INSERT INTO audit_log (part_id, action, details) VALUES (?, ?, ?)',
-                                   (part_id, 'Attachment Added', f"Added file: {filename}"))
+            _save_part_attachments(db, part_id, _get_uploaded_files())
 
             db.commit()
-            flash('Part successfully updated')
+            flash('Part successfully updated', 'success')
             return redirect(url_for('admin_bp.admin'))
         except sqlite3.IntegrityError:
-            flash('Error: Barcode already exists')
+            flash('Error: Barcode already exists', 'error')
 
     cur = db.execute('''SELECT p.*, c.name as customer_name FROM parts p LEFT JOIN customers c ON p.customer_id = c.id WHERE p.id = ?''', [part_id])
     part = cur.fetchone()
@@ -272,7 +343,10 @@ def edit_part(part_id):
     cur = db.execute('SELECT barcode, description FROM parts ORDER BY description')
     all_parts = cur.fetchall()
 
-    return render_template('edit_part.html', part=part, attachments=attachments, bom_components=bom_components, all_parts=all_parts)
+    cur = db.execute('SELECT id, name FROM customers ORDER BY name ASC')
+    customers = cur.fetchall()
+
+    return render_template('edit_part.html', part=part, attachments=attachments, bom_components=bom_components, all_parts=all_parts, customers=customers)
 
 @admin_bp.route('/part/<int:part_id>')
 def part_view(part_id):
@@ -482,32 +556,26 @@ def bulk_edit():
     if not session.get('logged_in'):
         return redirect(url_for('admin_bp.login'))
 
-    action = request.form.get('action')
-    selected_parts = request.form.getlist('selected_parts')
+    action = request.form.get('bulk_action') or request.form.get('action')
+    selected_parts = request.form.getlist('part_ids') or request.form.getlist('selected_parts')
 
     if not selected_parts:
-        flash('No parts selected.')
+        flash('No parts selected.', 'error')
         return redirect(url_for('admin_bp.admin'))
 
     if action == 'delete':
         db = get_db()
         for part_id in selected_parts:
-            # First, handle thumbnail deletion
             _delete_part_thumbnail_file(part_id)
-
-            # Note: The database schema uses ON DELETE SET NULL for attachments,
-            # so the attachment records will remain, but their part_id will be NULL.
-            # We also need to delete the actual files for these attachments?
-            # For now, let's just let the DB handle the record, the file remains in uploads.
-
             db.execute('DELETE FROM parts WHERE id = ?', [part_id])
         db.commit()
-        flash(f'Successfully deleted {len(selected_parts)} parts.')
+        flash(f'Successfully deleted {len(selected_parts)} part(s).', 'success')
 
     elif action == 'set_thumbnail':
-         # Pass the list of part IDs to the gallery selection view
-         part_ids_str = ','.join(selected_parts)
-         return redirect(url_for('admin_bp.select_thumbnail', part_ids=part_ids_str))
+        part_ids_str = ','.join(selected_parts)
+        return redirect(url_for('admin_bp.select_thumbnail', part_ids=part_ids_str))
+    else:
+        flash('Please select a bulk action.', 'error')
 
     return redirect(url_for('admin_bp.admin'))
 
@@ -521,28 +589,39 @@ def delete_part(part_id):
     db = get_db()
     db.execute('DELETE FROM parts WHERE id = ?', [part_id])
     db.commit()
-    flash('Part deleted')
+    flash('Part deleted', 'success')
     return redirect(url_for('admin_bp.admin'))
 
 @admin_bp.route('/export_parts')
 def export_parts():
     if not session.get('logged_in'):
-         return redirect(url_for('admin_bp.login'))
+        return redirect(url_for('admin_bp.login'))
 
     db = get_db()
     search_query = request.args.get('search', '').strip()
     category_filter = request.args.get('category', '').strip()
+    part_type_filter = request.args.get('part_type', '').strip()
+    location_filter = request.args.get('location', '').strip()
+    low_stock_filter = request.args.get('low_stock', '').strip()
 
     query = 'SELECT barcode, description, part_number, uom, supplier_name, category, location, stock_quantity, reorder_level, notes FROM parts WHERE 1=1'
     params = []
 
     if search_query:
-        query += ' AND (barcode LIKE ? OR description LIKE ? OR part_number LIKE ?)'
+        query += ' AND (barcode LIKE ? OR description LIKE ? OR part_number LIKE ? OR location LIKE ?)'
         wildcard_search = f'%{search_query}%'
-        params.extend([wildcard_search, wildcard_search, wildcard_search])
+        params.extend([wildcard_search, wildcard_search, wildcard_search, wildcard_search])
     if category_filter:
-         query += ' AND category = ?'
-         params.append(category_filter)
+        query += ' AND category = ?'
+        params.append(category_filter)
+    if part_type_filter:
+        query += ' AND part_type = ?'
+        params.append(part_type_filter)
+    if location_filter:
+        query += ' AND location = ?'
+        params.append(location_filter)
+    if low_stock_filter:
+        query += ' AND reorder_level > 0 AND stock_quantity <= reorder_level'
 
     cur = db.execute(query, params)
     parts = cur.fetchall()
@@ -578,7 +657,6 @@ def import_parts_form():
     return render_template('import_parts.html')
 
 @admin_bp.route('/import_parts', methods=['POST'])
-
 def import_parts():
     if not session.get('logged_in'):
         return redirect(url_for('admin_bp.login'))
@@ -596,12 +674,10 @@ def import_parts():
         csv_input = csv.reader(stream)
 
         headers = next(csv_input, None)
-        if not headers or 'Barcode' not in headers:
-             flash('Invalid CSV format. Must include a "Barcode" column header.', 'error')
-             return redirect(url_for('admin_bp.admin'))
-
-        # Create a mapping of expected column names to their index
-        header_map = {name.lower().strip(): idx for idx, name in enumerate(headers)}
+        header_map = {name.lower().strip(): idx for idx, name in enumerate(headers)} if headers else {}
+        if 'barcode' not in header_map:
+            flash('Invalid CSV format. Must include a "Barcode" column header.', 'error')
+            return redirect(url_for('admin_bp.admin'))
 
         db = get_db()
         success_count = 0
@@ -620,20 +696,21 @@ def import_parts():
                     continue
 
                 description = get_val('description', 'Imported Part')
-                part_number = get_val('part_number', '')
+                part_number = get_val('part number', '') or get_val('part_number', '')
                 uom = get_val('uom', '')
-                supplier_name = get_val('supplier', '') # 'supplier' or 'supplier_name' based on export
-                if not supplier_name: supplier_name = get_val('supplier name', '')
+                supplier_name = get_val('supplier', '') or get_val('supplier name', '') or get_val('supplier_name', '')
                 category = get_val('category', '')
                 location = get_val('location', '')
 
                 try:
-                    stock_qty = int(get_val('stock qty', 0) or get_val('stock_quantity', 0))
-                except ValueError: stock_qty = 0
+                    stock_qty = int(get_val('stock qty', 0) or get_val('stock_quantity', 0) or 0)
+                except ValueError:
+                    stock_qty = 0
 
                 try:
-                    reorder_lvl = int(get_val('reorder level', 0) or get_val('reorder_level', 0))
-                except ValueError: reorder_lvl = 0
+                    reorder_lvl = int(get_val('reorder level', 0) or get_val('reorder_level', 0) or 0)
+                except ValueError:
+                    reorder_lvl = 0
 
                 notes = get_val('notes', '')
 
