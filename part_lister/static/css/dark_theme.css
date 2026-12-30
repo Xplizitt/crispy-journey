@@ -1,117 +1,67 @@
-/* Dark Theme for Victory Athletics */
+/* Dark Theme built on Bootstrap 5.3 native color modes */
 
-body.dark-theme {
-    background-color: #1a1a1a;
-    color: #ffffff; /* Use pure white for base text */
+[data-bs-theme="dark"] {
+    --bs-body-bg: #16181c;
+    --bs-tertiary-bg: #20232a;
+    --bs-secondary-bg: #2a2e37;
+    --bs-border-color: #343a46;
 }
 
-.dark-theme .navbar {
-    background-color: #000000 !important;
+[data-bs-theme="dark"] .navbar {
+    background-color: #0d0f12 !important;
+    border-bottom: 1px solid #2a2e37;
 }
 
-.dark-theme .navbar-brand,
-.dark-theme .nav-link {
-    color: #ffffff !important; /* Use pure white */
+[data-bs-theme="dark"] .nav-link:hover,
+[data-bs-theme="dark"] .nav-link:focus,
+[data-bs-theme="dark"] .navbar .nav-link.active {
+    color: #ff6229 !important;
 }
 
-.dark-theme .nav-link:hover,
-.dark-theme .nav-link:focus {
-    color: #ff4500 !important;
-}
-
-.dark-theme .bg-light {
-    background-color: #2c2c2c !important;
-    color: #ffffff; /* Set text color for the container */
-}
-
-/* This will help with any elements that don't inherit properly */
-.dark-theme .bg-light h1,
-.dark-theme .bg-light h2,
-.dark-theme .bg-light h3,
-.dark-theme .bg-light p,
-.dark-theme .bg-light label {
+[data-bs-theme="dark"] .btn-primary {
+    background-color: #ff4500;
+    border-color: #ff4500;
     color: #ffffff;
 }
 
-
-.dark-theme .accordion-button {
-    background-color: #333;
-    color: #ffffff; /* Use pure white */
-}
-
-.dark-theme .accordion-button:not(.collapsed) {
-    background-color: #444;
-    color: #ff4500;
-}
-
-.dark-theme .accordion-body {
-    background-color: #2c2c2c;
-    color: #ffffff; /* Explicitly set color here too */
-}
-
-.dark-theme .table {
-    color: #ffffff; /* Use pure white */
-    --bs-table-striped-color: #ffffff; /* For striped rows text */
-    --bs-table-hover-color: #ffffff; /* For hover rows text */
-}
-
-.dark-theme .table-striped>tbody>tr:nth-of-type(odd)>* {
-    --bs-table-accent-bg: rgba(255, 255, 255, 0.05); /* A very subtle stripe */
-     color: var(--bs-table-striped-color);
-}
-
-.dark-theme .table-hover>tbody>tr:hover>* {
-    --bs-table-accent-bg: rgba(255, 255, 255, 0.075);
-    color: var(--bs-table-hover-color);
-}
-
-.dark-theme .btn-primary {
-    background-color: #ff4500;
-    border-color: #ff4500;
-    color: #ffffff; /* Ensure button text is white */
-}
-
-.dark-theme .btn-primary:hover {
+[data-bs-theme="dark"] .btn-primary:hover,
+[data-bs-theme="dark"] .btn-primary:focus {
     background-color: #e03e00;
     border-color: #e03e00;
+    color: #ffffff;
 }
 
-.dark-theme .btn-outline-primary {
-    color: #ff4500;
+[data-bs-theme="dark"] .btn-outline-primary {
+    color: #ff6a33;
     border-color: #ff4500;
 }
 
-.dark-theme .btn-outline-primary:hover {
+[data-bs-theme="dark"] .btn-outline-primary:hover {
     background-color: #ff4500;
-    color: #fff;
+    border-color: #ff4500;
+    color: #ffffff;
 }
 
-.dark-theme .form-control {
-    background-color: #333;
-    color: #ffffff; /* Use pure white */
-    border-color: #555;
+[data-bs-theme="dark"] .nav-pills .nav-link.active {
+    background-color: #ff4500;
+    color: #ffffff;
 }
 
-.dark-theme .form-control:focus {
-    background-color: #444;
-    color: #ffffff; /* Use pure white */
+[data-bs-theme="dark"] .form-control:focus,
+[data-bs-theme="dark"] .form-select:focus {
     border-color: #ff4500;
     box-shadow: 0 0 0 0.25rem rgba(255, 69, 0, 0.25);
 }
 
-/* This class is used in bootstrap, let's override it */
-.dark-theme .text-dark {
-    color: #ffffff !important; /* Use pure white */
+[data-bs-theme="dark"] .card-header.bg-dark {
+    background-color: #121418 !important;
+    border-bottom: 1px solid #343a46;
 }
 
-.dark-theme .flash-messages .success {
-    color: #d1e7dd;
-    background-color: #0f5132;
-    border-color: #badbcc;
+[data-bs-theme="dark"] .table-warning {
+    --bs-table-bg: rgba(255, 193, 7, 0.16);
+    --bs-table-striped-bg: rgba(255, 193, 7, 0.2);
+    --bs-table-hover-bg: rgba(255, 193, 7, 0.24);
+    --bs-table-color: #fff3cd;
 }
 
-.dark-theme .flash-messages .error {
-    color: #f8d7da;
-    background-color: #842029;
-    border-color: #f5c2c7;
-}
