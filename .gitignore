@@ -3,3 +3,6 @@ __pycache__/
 *.pyc
 app.log
 part_to_add.csv
+part_lister/static/uploads/seed_part_*.png
+part_lister/static/thumbnails/thumb_*_seed_part_*.png
+
